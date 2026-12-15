@@ -1,8 +1,23 @@
+import argparse
+import os
+import subprocess
+import tempfile
+import time
 from pathlib import Path
 
-import cv2
-import mediapipe as mp
 import numpy as np
+
+try:
+    import cv2
+except ImportError as error:
+    raise RuntimeError(
+        "OpenCV tidak tersedia. Di Termux jalankan: pkg install python && pip install -r requirements-termux.txt"
+    ) from error
+
+try:
+    import mediapipe as mp
+except (ImportError, AttributeError):
+    mp = None
 
 
 PROJECT_DIR = Path(__file__).resolve().parent
@@ -10,6 +25,53 @@ KNOWN_FACES_DIR = PROJECT_DIR / "known_faces"
 FACE_SIZE = (160, 160)
 FACE_MATCH_THRESHOLD = 70.0
 WINDOW_NAME = "Face Recognition and Hand Detection"
+
+
+class TermuxCameraSource:
+    def __init__(self, camera_id="0"):
+        self.camera_id = camera_id
+        self.last_capture = 0.0
+        self.interval = 0.5
+        self.temp_path = Path(tempfile.gettempdir()) / "hand_scan_termux_frame.jpg"
+
+    def isOpened(self):
+        return subprocess.run(
+            ["sh", "-c", "command -v termux-camera-photo >/dev/null"],
+            check=False,
+        ).returncode == 0
+
+    def read(self):
+        now = time.monotonic()
+        if now - self.last_capture < self.interval:
+            time.sleep(max(0.0, self.interval - (now - self.last_capture)))
+
+        self.last_capture = time.monotonic()
+        result = subprocess.run(
+            [
+                "termux-camera-photo",
+                "-c",
+                str(self.camera_id),
+                str(self.temp_path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0:
+            print(
+                "Gagal mengambil foto Termux: "
+                f"{result.stderr.strip() or result.stdout.strip()}"
+            )
+            return False, None
+
+        frame = cv2.imread(str(self.temp_path))
+        return frame is not None, frame
+
+    def release(self):
+        try:
+            self.temp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def normalize_face(gray_image, bounds):
@@ -90,45 +152,104 @@ def identify_face(recognizer, label_names, normalized_face):
     return label_names.get(label, "Wajah tidak dikenal")
 
 
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Deteksi wajah dan tangan dari kamera, video, atau foto."
+    )
+    parser.add_argument(
+        "--source",
+        default="0",
+        help="ID kamera, path video/foto, atau termux:<ID-kamera>",
+    )
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Tidak membuka jendela GUI (cocok untuk Termux)",
+    )
+    parser.add_argument(
+        "--interval",
+        type=float,
+        default=0.5,
+        help="Jeda minimum mode kamera termux dalam detik",
+    )
+    return parser.parse_args()
+
+
+def open_source(source, interval):
+    if source.startswith("termux:"):
+        camera_id = source.partition(":")[2] or "0"
+        camera = TermuxCameraSource(camera_id)
+        camera.interval = max(0.1, interval)
+        if not camera.isOpened():
+            camera.release()
+            raise RuntimeError(
+                "termux-camera-photo tidak tersedia. Pasang Termux:API dan "
+                "aplikasi Termux:API, lalu beri izin kamera."
+            )
+        return camera
+
+    if source.isdigit():
+        camera = cv2.VideoCapture(int(source))
+    else:
+        camera = cv2.VideoCapture(source)
+    if not camera.isOpened():
+        camera.release()
+        raise RuntimeError(
+            f"Sumber tidak dapat dibuka: {source}. Periksa izin kamera atau path file."
+        )
+    return camera
+
+
 def main():
+    args = parse_args()
+    is_termux = bool(os.environ.get("TERMUX_VERSION"))
+    headless = args.headless or is_termux and not (
+        os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+    )
+
     face_detector = cv2.CascadeClassifier(
         str(Path(cv2.data.haarcascades) / "haarcascade_frontalface_default.xml")
     )
     if face_detector.empty():
         raise RuntimeError("Model deteksi wajah bawaan OpenCV tidak dapat dimuat.")
 
-    recognizer, label_names = load_face_recognizer(face_detector)
+    recognizer = None
+    label_names = {}
+    if hasattr(cv2, "face") and hasattr(cv2.face, "LBPHFaceRecognizer_create"):
+        recognizer, label_names = load_face_recognizer(face_detector)
+    else:
+        KNOWN_FACES_DIR.mkdir(parents=True, exist_ok=True)
+        print("Pengenalan wajah LBPH tidak tersedia; deteksi wajah masih aktif.")
 
-    try:
+    mp_hands = None
+    mp_drawing = None
+    hands = None
+    if mp is not None:
         mp_hands = mp.solutions.hands
         mp_drawing = mp.solutions.drawing_utils
-    except AttributeError as error:
-        raise RuntimeError(
-            "MediaPipe yang terpasang tidak menyediakan API mp.solutions. "
-            "Gunakan Python 3.11 dan versi di requirements.txt."
-        ) from error
-
-    camera = cv2.VideoCapture(0)
-    if not camera.isOpened():
-        camera.release()
-        raise RuntimeError(
-            "Kamera tidak dapat dibuka. Periksa izin kamera dan tutup aplikasi "
-            "lain yang sedang menggunakannya."
+        hands = mp_hands.Hands(
+            static_image_mode=False,
+            max_num_hands=2,
+            min_detection_confidence=0.6,
+            min_tracking_confidence=0.6,
         )
+    else:
+        print("MediaPipe tidak tersedia; deteksi tangan dilewati.")
 
-    hands = mp_hands.Hands(
-        static_image_mode=False,
-        max_num_hands=2,
-        min_detection_confidence=0.6,
-        min_tracking_confidence=0.6,
+    camera = open_source(args.source, args.interval)
+    print(
+        f"Deteksi berjalan ({'terminal/headless' if headless else 'jendela GUI'}). "
+        "Tekan Q atau Esc untuk keluar."
     )
-
-    print("Deteksi berjalan. Tekan Q atau Esc untuk keluar.")
     try:
         while True:
             success, frame = camera.read()
             if not success:
-                raise RuntimeError("Gagal membaca gambar dari kamera.")
+                if args.source.isdigit() or args.source.startswith("termux:"):
+                    raise RuntimeError("Gagal membaca gambar dari sumber.")
+                break
+            if frame is None:
+                continue
 
             frame = cv2.flip(frame, 1)
             gray_image = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
@@ -155,34 +276,47 @@ def main():
                     2,
                 )
 
-            hand_results = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-            hand_count = len(hand_results.multi_hand_landmarks or [])
-            if hand_results.multi_hand_landmarks:
-                for hand_landmarks in hand_results.multi_hand_landmarks:
-                    mp_drawing.draw_landmarks(
-                        frame,
-                        hand_landmarks,
-                        mp_hands.HAND_CONNECTIONS,
-                    )
+            hand_count = 0
+            if hands is not None:
+                hand_results = hands.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+                hand_count = len(hand_results.multi_hand_landmarks or [])
+                if hand_results.multi_hand_landmarks:
+                    for hand_landmarks in hand_results.multi_hand_landmarks:
+                        mp_drawing.draw_landmarks(
+                            frame,
+                            hand_landmarks,
+                            mp_hands.HAND_CONNECTIONS,
+                        )
 
+            status = f"Wajah: {len(faces)}  |  Tangan: {hand_count}"
             cv2.putText(
                 frame,
-                f"Wajah: {len(faces)}  |  Tangan: {hand_count}",
+                status,
                 (20, 35),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.8,
                 (255, 255, 255),
                 2,
             )
-            cv2.imshow(WINDOW_NAME, frame)
+            if headless:
+                print(status)
+            else:
+                try:
+                    cv2.imshow(WINDOW_NAME, frame)
+                except cv2.error as error:
+                    print(f"GUI tidak tersedia, beralih ke terminal: {error}")
+                    headless = True
 
-            key = cv2.waitKey(1) & 0xFF
-            if key in (27, ord("q")):
-                break
+            if not headless:
+                key = cv2.waitKey(1) & 0xFF
+                if key in (27, ord("q")):
+                    break
     finally:
-        hands.close()
+        if hands is not None:
+            hands.close()
         camera.release()
-        cv2.destroyAllWindows()
+        if not headless:
+            cv2.destroyAllWindows()
 
     return 0
 

@@ -1,6 +1,6 @@
-# Hand Scanner
+# Face Recognition and Hand Detection
 
-Aplikasi Python sederhana yang mendeteksi posisi tangan melalui kamera dan memutar `vid.mp4` saat tangan sejajar dengan template.
+Aplikasi desktop Python yang mendeteksi tangan dan mengenali wajah dari foto referensi yang disimpan secara lokal. Aplikasi hanya menampilkan hasil deteksi dan pengenalan; video tidak diputar.
 
 ## Menjalankan di Windows 11
 
@@ -20,22 +20,28 @@ Aplikasi Python sederhana yang mendeteksi posisi tangan melalui kamera dan memut
    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    ```
 
-4. Jalankan aplikasi dari folder proyek:
+4. Jalankan aplikasi:
 
    ```powershell
    .\.venv\Scripts\python.exe main.py
    ```
 
-Pastikan `hand_template.png` dan `vid.mp4` berada di folder yang sama dengan `main.py` (keduanya sudah disertakan di proyek). Izinkan akses kamera untuk aplikasi desktop di **Settings > Privacy & security > Camera**. Tutup aplikasi lain yang sedang memakai kamera jika kamera tidak terbuka.
+## Mendaftarkan wajah
 
-### Audio (opsional)
+Buat satu subfolder untuk setiap orang di `known_faces`, lalu masukkan beberapa foto wajah orang tersebut:
 
-Tanpa FFmpeg, aplikasi tetap dapat berjalan dan memutar video tanpa audio. Untuk mengaktifkan audio, pasang FFmpeg:
-
-```powershell
-winget install --id Gyan.FFmpeg.Shared --exact
+```text
+known_faces/
+  NamaOrang/
+    foto-1.jpg
+    foto-2.jpg
+  OrangLain/
+    foto-1.jpg
+    foto-2.jpg
 ```
 
-Buka PowerShell baru, lalu pastikan perintah `ffmpeg -version` dan `ffplay -version` tersedia sebelum menjalankan aplikasi.
+Folder `known_faces` dibuat otomatis jika belum ada. Aplikasi melatih pengenal dari foto-foto di folder tersebut saat mulai berjalan; tambahkan beberapa foto wajah yang jelas dan bervariasi untuk setiap orang. Foto tidak diunggah—pengenalan dilakukan di komputer ini. Jika tidak ada foto terdaftar, aplikasi tetap mendeteksi wajah dan tangan, tetapi menandai wajah sebagai belum terdaftar.
 
-Tekan **Esc** untuk keluar atau **Space** untuk mereset deteksi.
+Pengenalan berbasis OpenCV LBPH dan hasilnya dapat keliru, terutama jika foto referensi atau pencahayaan kurang baik. Uji dengan kondisi penggunaan sebenarnya; ambang pengenalan saat ini diatur di `FACE_MATCH_THRESHOLD` pada `main.py`.
+
+Pastikan izin kamera desktop aktif di **Settings > Privacy & security > Camera**, dan tutup aplikasi lain yang sedang memakai kamera. Tekan **Q** atau **Esc** untuk keluar.
